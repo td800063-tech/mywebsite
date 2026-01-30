@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>QR提出チェックシステム（スリム）</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/@zxing/library@latest"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <style>
+        body {
+            height: 100vh;
+            width: 100vw;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            font-family: sans-serif;
+        }
+        /* ノートガイドのデザイン - コンパクト版 */
+        .guide-container {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            pointer-events: none;
+            z-index: 5;
+        }
+        .notebook-guide {
+            width: 95%;
+            height: 90%;
+            border: 1px dashed rgba(255, 255, 255, 0.3);
+            border-radius: 4px;
+            position: relative;
+        }
+        .qr-target-guide {
+            position: absolute;
+            top: 5%;
+            right: 5%;
+            width: 45px;
+            height: 45px;
+            border: 2px solid #3b82f6;
+            border-radius: 4px;
+            background: rgba(59, 130, 246, 0.1);
+        }
+        .qr-target-guide::after {
+            content: "";
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 2px;
+            background: #ef4444;
+            animation: scan-line 2s infinite linear;
+        }
+        @keyframes scan-line { 0% { top: 0; } 50% { top: 100%; } 100% { top: 0; } }
+
+        .student-row { transition: all 0.2s; height: 24px; }
+        .student-row.checked {
+            background-color: #f0fdf4; border-color: #22c55e;
+        }
+        
+        /* スクロールバーのカスタマイズ */
+        ::-webkit-scrollbar { width: 3px; }
+        ::-webkit-scrollbar-track { background: #f1f1f1; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
+
+        @media print {
+            .no-print { display: none !important; }
+            #generator-view { display: block !important; position: static; }
+        }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-800 text-[10px]">
+
+    <!-- メインコンテンツ（縦積み） -->
+    <div id="app-container" class="flex flex-col h-full no-print">
+        
+        <!-- 上部：カメラ・操作セクション -->
+        <div class="shrink-0 bg-white border-b border-slate-200 shadow-sm z-10">
+            <header class="px-2 py-1 flex justify-between items-center border-b border-slate-100 bg-slate-50">
+                <h1 class="font-bold flex items-center gap-1">
+                    <span class="text-blue-600">📸</span> スキャナー
+                </h1>
+                <div class="flex gap-1">
+                    <button onclick="showGenerator()" class="text-[8px] bg-white border border-slate-200 hover:bg-slate-50 px-1.5 py-0.5 rounded font-bold transition-colors">QR作成</button>
+                    <button id="reset-btn" class="text-[8px] text-red-500 hover:bg-red-50 px-1.5 py-0.5 rounded font-bold">リセット</button>
+                </div>
+            </header>
+
+            <div class="p-1.5 flex gap-2 items-start">
+                <!-- 小型カメラプレビュー -->
+                <div class="relative w-28 h-20 bg-black rounded overflow-hidden shadow-inner shrink-0">
+                    <video id="video" class="absolute w-full h-full object-cover" autoplay muted playsinline></video>
+                    
+                    <div id="scan-overlay" class="guide-container hidden">
+                        <div class="notebook-guide">
+                            <div class="qr-target-guide"></div>
+                        </div>
+                    </div>
+
+                    <div id="start-overlay" class="absolute inset-0 flex items-center justify-center bg-slate-200 z-10">
+                        <button onclick="startCameraClick()" class="bg-blue-600 text-white p-1.5 rounded-full shadow-md hover:bg-blue-700 active:scale-95 transition-transform">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- ステータスと直近のスキャン -->
+                <div class="flex-1 flex flex-col justify-between h-20 py-0.5 overflow-hidden">
+                    <div class="space-y-0.5">
+                        <div class="flex gap-1.5 items-center">
+                            <span id="current-date" class="font-bold text-slate-500 shrink-0">0000/00/00</span>
+                            <input type="text" id="assignment-name" placeholder="提出物名を入力..." class="flex-1 bg-transparent border-b border-slate-200 focus:border-blue-500 outline-none font-bold text-slate-700 placeholder:text-slate-300 px-0.5">
+                        </div>
+                        <div class="flex items-center justify-between">
+                            <div id="status" class="text-[8px] text-slate-400 font-bold uppercase tracking-wider">Ready</div>
+                            <div id="last-read" class="text-sm font-black text-blue-600 leading-tight truncate">---</div>
+                        </div>
+                    </div>
+                    
+                    <div class="flex items-end justify-between border-t border-slate-100 pt-0.5">
+                        <div>
+                            <div class="text-[8px] text-slate-400 font-bold">提出済み</div>
+                            <div class="font-mono font-bold text-sm leading-none">
+                                <span id="checked-count" class="text-blue-600">0</span><span class="text-slate-300 mx-0.5">/</span><span id="total-count">0</span>
+                            </div>
+                        </div>
+                        <select id="videoSource" class="text-[8px] py-0 px-1 border bg-slate-50 rounded outline-none hidden max-w-[60px] h-4"></select>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 下部：名簿スクロールエリア（3列固定・高密度） -->
+        <div class="flex-1 overflow-y-auto p-1 bg-slate-100">
+            <div id="student-list" class="grid grid-cols-3 gap-1">
+                <!-- JSで生成 -->
+            </div>
+        </div>
+    </div>
+
+    <!-- QR生成ビュー -->
+    <div id="generator-view" class="fixed inset-0 bg-white z-50 hidden overflow-auto">
+        <div class="p-4">
+            <div class="flex items-center justify-between mb-4 no-print">
+                <button onclick="hideGenerator()" class="text-xs font-bold text-slate-500">← 戻る</button>
+                <button onclick="window.print()" class="bg-green-600 text-white px-3 py-1 rounded text-xs font-bold">印刷</button>
+            </div>
+            <div id="qr-container" class="grid grid-cols-5 gap-2"></div>
+        </div>
+    </div>
+
+    <!-- エラーダイアログ -->
+    <div id="error-dialog" class="fixed inset-0 bg-black/80 z-[100] flex items-center justify-center hidden p-4">
+        <div class="bg-white p-5 rounded-xl max-w-xs w-full shadow-2xl text-center">
+            <div class="text-red-500 text-3xl mb-2">⚠️</div>
+            <h3 class="font-bold text-sm mb-1">カメラエラー</h3>
+            <p id="error-message-detail" class="text-[9px] text-slate-500 mb-4"></p>
+            <button onclick="location.reload()" class="w-full bg-blue-600 text-white font-bold py-2 rounded text-xs">再読み込み</button>
+        </div>
+    </div>
+
+    <script>
+        const students = [
+            { id: "01", name: "秋元" }, { id: "02", name: "荒川" }, { id: "03", name: "井川" },
+            { id: "04", name: "池田" }, { id: "05", name: "石川" }, { id: "06", name: "遠藤" },
+            { id: "07", name: "大歳" }, { id: "08", name: "風間" }, { id: "09", name: "亀山" },
+            { id: "10", name: "神田" }, { id: "11", name: "熊木" }, { id: "12", name: "越藤" },
+            { id: "13", name: "鈴木" }, { id: "14", name: "瀨尾" }, { id: "15", name: "高橋" },
+            { id: "16", name: "武田" }, { id: "17", name: "手嶋" }, { id: "18", name: "寺田" },
+            { id: "19", name: "中内" }, { id: "20", name: "長岡" }, { id: "21", name: "萩谷" },
+            { id: "22", name: "濱口" }, { id: "23", name: "林" }, { id: "24", name: "本田" },
+            { id: "25", name: "森井" }, { id: "26", name: "森田" }, { id: "27", name: "山下" },
+            { id: "28", name: "𠮷村" }, { id: "29", name: "剣士朗" }, { id: "30", name: "幸太朗" },
+            { id: "31", name: "劉" }
+        ];
+
+        const codeReader = new ZXing.BrowserQRCodeReader();
+        const sourceSelect = document.getElementById('videoSource');
+        const statusElement = document.getElementById('status');
+        const listContainer = document.getElementById('student-list');
+        const lastReadDisplay = document.getElementById('last-read');
+        const checkedCountEl = document.getElementById('checked-count');
+        const totalCountEl = document.getElementById('total-count');
+        const startOverlay = document.getElementById('start-overlay');
+        const scanOverlay = document.getElementById('scan-overlay');
+        const assignmentInput = document.getElementById('assignment-name');
+        const dateDisplay = document.getElementById('current-date');
+
+        let selectedDeviceId;
+        let isProcessing = false;
+        let attendanceData = JSON.parse(localStorage.getItem('qr_attendance_v4') || '{}');
+
+        // 日付の設定と提出物名の保存
+        function initHeaderInfo() {
+            const now = new Date();
+            dateDisplay.innerText = `${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')}`;
+            
+            const savedName = localStorage.getItem('qr_assignment_name');
+            if (savedName) assignmentInput.value = savedName;
+            
+            assignmentInput.addEventListener('input', (e) => {
+                localStorage.setItem('qr_assignment_name', e.target.value);
+            });
+        }
+
+        function showGenerator() { document.getElementById('generator-view').classList.remove('hidden'); generateAllQRs(); }
+        function hideGenerator() { document.getElementById('generator-view').classList.add('hidden'); }
+
+        function generateAllQRs() {
+            const container = document.getElementById('qr-container');
+            container.innerHTML = '';
+            students.forEach(student => {
+                const card = document.createElement('div');
+                card.className = 'border p-1 text-center flex flex-col items-center rounded';
+                const qrDiv = document.createElement('div');
+                const nameLabel = document.createElement('div');
+                nameLabel.className = 'text-[9px] font-bold mt-0.5 truncate w-full';
+                nameLabel.innerText = `${student.id} ${student.name}`;
+                card.appendChild(qrDiv);
+                card.appendChild(nameLabel);
+                container.appendChild(card);
+                new QRCode(qrDiv, { text: student.id, width: 50, height: 50 });
+            });
+        }
+
+        function renderList() {
+            listContainer.innerHTML = '';
+            let count = 0;
+            students.forEach(student => {
+                const isChecked = attendanceData[student.id] || false;
+                if (isChecked) count++;
+                const div = document.createElement('div');
+                div.id = `row-${student.id}`;
+                div.className = `student-row flex items-center gap-1 px-1 border rounded cursor-pointer select-none overflow-hidden ${isChecked ? 'checked border-green-500 bg-green-50' : 'border-slate-200 bg-white'}`;
+                div.innerHTML = `
+                    <span class="text-[7px] font-mono text-slate-400 shrink-0">${student.id}</span>
+                    <span class="font-bold text-[9px] truncate flex-1 leading-tight">${student.name}</span>
+                    <div class="w-1.5 h-1.5 rounded-full shrink-0 ${isChecked ? 'bg-green-500' : 'bg-slate-200'}"></div>
+                `;
+                div.onclick = () => toggleCheck(student.id);
+                listContainer.appendChild(div);
+            });
+            checkedCountEl.innerText = count;
+            totalCountEl.innerText = students.length;
+        }
+
+        window.toggleCheck = (id) => {
+            attendanceData[id] = !attendanceData[id];
+            localStorage.setItem('qr_attendance_v4', JSON.stringify(attendanceData));
+            renderList();
+        };
+
+        async function startCameraClick() {
+            startOverlay.classList.add('hidden');
+            try {
+                codeReader.reset();
+                const initialStream = await navigator.mediaDevices.getUserMedia({ video: true });
+                const devices = await codeReader.listVideoInputDevices();
+                initialStream.getTracks().forEach(track => track.stop());
+
+                if (devices.length === 0) throw new Error("No camera found");
+
+                sourceSelect.innerHTML = '';
+                let preferred = null;
+                devices.forEach(d => {
+                    const opt = document.createElement('option');
+                    opt.value = d.deviceId;
+                    opt.text = d.label || 'Camera';
+                    sourceSelect.appendChild(opt);
+                    if (!preferred && /back|背面|external|usb/i.test(d.label)) preferred = d.deviceId;
+                });
+
+                selectedDeviceId = preferred || devices[devices.length - 1].deviceId;
+                sourceSelect.value = selectedDeviceId;
+                sourceSelect.classList.remove('hidden');
+                scanOverlay.classList.remove('hidden');
+                
+                sourceSelect.onchange = () => {
+                    selectedDeviceId = sourceSelect.value;
+                    codeReader.reset();
+                    startScanner();
+                };
+
+                setTimeout(startScanner, 300);
+            } catch (err) {
+                document.getElementById('error-message-detail').innerText = err.name === 'NotReadableError' ? "カメラが占有されています" : err.message;
+                document.getElementById('error-dialog').classList.remove('hidden');
+            }
+        }
+
+        function startScanner() {
+            updateStatus("SCAN", "text-blue-500");
+            codeReader.decodeFromVideoDevice(selectedDeviceId, 'video', (result) => {
+                if (result && !isProcessing) onScanSuccess(result.text);
+            });
+        }
+
+        function onScanSuccess(code) {
+            isProcessing = true;
+            const student = students.find(s => s.id === code);
+            if (student) {
+                if (!attendanceData[code]) {
+                    attendanceData[code] = true;
+                    localStorage.setItem('qr_attendance_v4', JSON.stringify(attendanceData));
+                    renderList();
+                }
+                lastReadDisplay.innerText = student.name;
+                updateStatus(`OK: ${student.id}`, "text-green-600");
+                
+                const qrGuide = document.querySelector('.qr-target-guide');
+                qrGuide.style.borderColor = "#22c55e";
+                setTimeout(() => qrGuide.style.borderColor = "#3b82f6", 500);
+                
+                new Audio('https://actions.google.com/sounds/v1/alarms/beep_short.ogg').play().catch(()=>{});
+                
+                document.getElementById(`row-${code}`).scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+            setTimeout(() => { isProcessing = false; updateStatus("SCAN", "text-blue-500"); }, 1500);
+        }
+
+        function updateStatus(msg, cls) {
+            statusElement.innerText = msg;
+            statusElement.className = `text-[8px] font-bold uppercase truncate ${cls}`;
+        }
+
+        document.getElementById('reset-btn').onclick = () => {
+            if (confirm("全データを消去しますか？")) {
+                attendanceData = {};
+                localStorage.setItem('qr_attendance_v4', JSON.stringify(attendanceData));
+                renderList();
+                lastReadDisplay.innerText = "---";
+            }
+        };
+
+        window.onload = () => {
+            renderList();
+            initHeaderInfo();
+        };
+    </script>
+</body>
+</html>
